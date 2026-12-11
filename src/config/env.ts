@@ -64,9 +64,16 @@ export type AppConfig = {
   isHosted: boolean;
 };
 
-function resolveDataDir(raw: string | undefined): string {
+function resolveDataDir(
+  raw: string | undefined,
+  options: { onVercel: boolean },
+): string {
   if (raw && raw.trim()) {
     return isAbsolute(raw) ? raw : resolve(process.cwd(), raw);
+  }
+  // Vercel has no durable local disk; scratch only (Turso holds durable state).
+  if (options.onVercel) {
+    return "/tmp/workspace-actions-mcp";
   }
   if (process.env.NODE_ENV === "test") {
     return resolve(process.cwd(), "data", "test");
@@ -94,12 +101,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error(`Invalid configuration: ${details}`);
   }
 
-  const dataDir = resolveDataDir(parsed.data.DATA_DIR);
+  const onVercel = Boolean(parsed.data.VERCEL);
+  const dataDir = resolveDataDir(parsed.data.DATA_DIR, { onVercel });
   if (!existsSync(dataDir)) {
     mkdirSync(dataDir, { recursive: true });
   }
 
-  const onVercel = Boolean(parsed.data.VERCEL);
   const isHosted = Boolean(
     onVercel ||
       parsed.data.MCP_PUBLIC_URL ||
@@ -125,6 +132,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (onVercel && !parsed.data.TURSO_DATABASE_URL) {
     throw new Error(
       "TURSO_DATABASE_URL is required on Vercel (ephemeral filesystem cannot persist SQLite).",
+    );
+  }
+
+  if (parsed.data.TURSO_DATABASE_URL && !parsed.data.TURSO_AUTH_TOKEN) {
+    throw new Error(
+      "TURSO_AUTH_TOKEN is required when TURSO_DATABASE_URL is set",
+    );
+  }
+
+  if (
+    onVercel &&
+    parsed.data.GOOGLE_CLIENT_ID &&
+    parsed.data.GOOGLE_OAUTH_CLIENT_TYPE !== "web"
+  ) {
+    throw new Error(
+      "GOOGLE_OAUTH_CLIENT_TYPE must be 'web' on Vercel (use a Web application OAuth client).",
     );
   }
 

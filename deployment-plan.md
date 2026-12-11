@@ -84,11 +84,11 @@ Store as `TOKEN_ENCRYPTION_KEY`. Losing it makes stored Google refresh tokens un
 ## 4. Vercel project setup
 
 1. Import **https://github.com/mustafahita94/MCP-Server** into Vercel.
-2. Framework: **Next.js** (auto from `vercel.json` / `next.config.mjs`).
+2. Framework: **Next.js** (set in `vercel.json`).
 3. Root directory: repository root (leave blank).
-4. Build command: `next build` (default).
+4. Build command: `next build` (set in `vercel.json` — do **not** use `npm run build`; that script is local/`tsc` for Docker/stdio).
 5. Install command: `npm install`.
-6. Node.js: **20.19+** or **22** (project engines require `>=20.19.0`).
+6. Node.js: **22.x** (from `package.json` engines).
 7. Hobby plan is fine — no persistent disk needed when Turso is configured.
 
 ---

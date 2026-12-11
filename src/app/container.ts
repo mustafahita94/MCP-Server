@@ -9,11 +9,7 @@ import type { EmailProvider } from "../email/email-provider.js";
 import { DocsClient } from "../docs/docs-client.js";
 import { SqliteOperationStore } from "../store/sqlite-operation-store.js";
 import type { OperationStore } from "../store/operation-store.js";
-import {
-  LibsqlDatabase,
-  NodeSqliteDatabase,
-  type SqlDatabase,
-} from "../store/sql-database.js";
+import { LibsqlDatabase, type SqlDatabase } from "../store/sql-database.js";
 
 export type AppContainer = {
   config: AppConfig;
@@ -27,13 +23,17 @@ export type AppContainer = {
   close: () => void;
 };
 
-function openDatabase(config: AppConfig): SqlDatabase {
+async function openDatabase(config: AppConfig): Promise<SqlDatabase> {
   if (config.tursoDatabaseUrl) {
     return LibsqlDatabase.open({
       url: config.tursoDatabaseUrl,
       authToken: config.tursoAuthToken,
     });
   }
+  // Dynamic import keeps `node:sqlite` out of the Vercel/Turso bundle graph.
+  const { NodeSqliteDatabase } = await import(
+    "../store/node-sqlite-database.js"
+  );
   return NodeSqliteDatabase.open(config.dbPath);
 }
 
@@ -42,7 +42,7 @@ export async function createContainer(
 ): Promise<AppContainer> {
   const config = loadConfig(env);
   const logger = createLogger(config.logLevel);
-  const db = openDatabase(config);
+  const db = await openDatabase(config);
   const sqliteStore = await SqliteOperationStore.create({
     db,
     retentionDays: config.operationRetentionDays,

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SqliteOperationStore } from "../../src/store/sqlite-operation-store.js";
-import { NodeSqliteDatabase } from "../../src/store/sql-database.js";
+import { NodeSqliteDatabase } from "../../src/store/node-sqlite-database.js";
 import { successResult } from "../../src/mcp/result.js";
 
 const dirs: string[] = [];

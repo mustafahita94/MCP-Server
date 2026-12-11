@@ -9,7 +9,7 @@ The server does not call an LLM and does not require OpenAI, Anthropic, or Gemin
 
 ## Requirements
 
-- Node.js 20.19+ / 22 LTS (uses built-in `node:sqlite`)
+- Node.js 22.x (uses built-in `node:sqlite` locally; Turso on Vercel)
 - Google Cloud OAuth client with Gmail API and Google Docs API enabled
 
 Pinned packages (see lockfile for exact versions):

@@ -4,7 +4,7 @@
   "description": "MCP server exposing send_email and update_google_doc for Gmail and Google Docs",
   "type": "module",
   "engines": {
-    "node": ">=20.19.0"
+    "node": "22.x"
   },
   "bin": {
     "workspace-actions-mcp": "./dist/stdio.js",
