@@ -1,0 +1,396 @@
+# Problem Statement: Universal MCP Server for Email and Google Docs
+
+**Purpose:** A build specification to give to Cursor, Google Antigravity, Claude Code, or another coding agent.
+
+**Project name:** `workspace-actions-mcp`  
+**Deliverable:** A working, documented MCP server with exactly two business tools.  
+**Specification prepared:** 11 December 2026.
+
+## 1. Problem
+
+AI agents need a consistent way to send an email and update a Google document. Implementing these integrations separately for every agent duplicates authentication, API integration, validation, and error handling.
+
+Build one Model Context Protocol (MCP) server that exposes these capabilities through standard tool discovery and invocation. Cursor, Antigravity, Claude, supported OpenAI applications, and a custom AI agent should reuse the same server and business logic.
+
+The server must be independent of any model provider. It must not require an OpenAI, Anthropic, or Gemini API key, or call an LLM, to perform its operations. The calling agent interprets the user's request and supplies structured arguments.
+
+**Compatibility boundary:** An AI model does not connect to MCP by itself. Its host application must have an MCP client, or use an adapter that converts model tool calls to MCP calls. The target is compatibility with standards-compliant clients using a supported protocol revision, transport, and authentication method; universal compatibility with every product or subscription cannot be guaranteed.
+
+## 2. Scope and assumptions
+
+The requested capabilities are grouped into exactly two MCP tools:
+
+| Tool | Supported operation |
+| --- | --- |
+| `send_email` | Send an email from the connected user's mailbox. |
+| `update_google_doc` | Append text, format existing text, or append text and format it together in an existing Google Doc. |
+
+Assume Gmail is the first email provider because Google authorization is already needed for Docs. Keep the email implementation behind a small interface so another provider can be added later without changing the MCP tool contract.
+
+Version 1 supports one connected Google account per authenticated server user. Local mode supports one operating-system user; hosted mode must isolate each authenticated user's Google credentials and operation history. A user can connect several AI clients to the same account.
+
+Support ordinary body paragraphs in a selected document tab. Support plain text input and explicit formatting instructions. Formatting Markdown or HTML into a Google Doc is outside version 1; text such as `**bold**` remains literal unless explicit formatting is supplied.
+
+Out of scope: reading or searching email, attachments, bulk campaigns, email scheduling, creating documents, changing sharing permissions, deleting or replacing document text, editing tables or headers/footers/footnotes, embedding images, and an agent planning engine. Internal document reads needed to resolve positions are in scope and do not add a third MCP tool.
+
+## 3. User stories
+
+1. As a user, I can ask my agent to email a specific recipient with a supplied subject and body, using my connected account.
+2. As a user, I can ask my agent to append meeting notes to an existing Google Doc without overwriting earlier content.
+3. As a user, I can append a heading and paragraph, making the heading bold and applying a heading style in the same call.
+4. As a user, I can format an existing phrase without appending new text.
+5. As a developer, I can connect a custom agent through an MCP client SDK without rewriting the Gmail or Google Docs integration.
+6. As a user, I receive an accurate result when permissions are missing, a target is ambiguous, or a network failure leaves the write outcome uncertain.
+
+## 4. Architecture and implementation choices
+
+Use TypeScript, a currently supported Node.js LTS release, the official MCP TypeScript SDK, the Google APIs client library, and a schema validation library such as Zod. Pin the verified stable dependency versions in a lockfile. Record the tested Node.js, SDK, and protocol versions in the README.
+
+At preparation time, the official SDK documents its stable v2 packages as `@modelcontextprotocol/server` and `@modelcontextprotocol/client`. Use the installed version's documentation rather than copying v1 imports into a v2 implementation. [S1]
+
+```mermaid
+flowchart TD
+    A["AI host with MCP client"] --> B["MCP transport and user authentication"]
+    B --> C["Two tool handlers"]
+    C --> D["Validation and durable operation store"]
+    D --> E["Gmail adapter"]
+    D --> F["Google Docs adapter"]
+    E --> G["Google APIs"]
+    F --> G
+```
+
+Transport handlers must share the same tool registration, validation, authorization, and service code. Use SQLite for the initial single-instance durable operation store; use a shared transactional store if deploying multiple instances. Never keep deduplication state only in memory.
+
+### 4.1 Local and remote connections
+
+| Deployment | Required transport | Intended use |
+| --- | --- | --- |
+| Local process | `stdio` | Desktop IDEs, local Claude clients, and custom agents. |
+| Hosted service | Streamable HTTP at `/mcp` over HTTPS | Remote agents and applications that connect to hosted MCP endpoints. |
+
+For `stdio`, reserve stdout exclusively for protocol messages and send logs to stderr. For remote mode, enforce authentication and validate Origin when present. A local HTTP development listener must bind to loopback. [S2]
+
+Support both the current `2026-07-28` protocol and the SDK-supported `2025-11-25` compatibility path. Verify this against the installed SDK. The newer protocol uses discovery and request metadata differently from older initialization-based clients. Delegate the wire behavior to official SDK entry points; do not implement a custom handshake or assume all clients use `initialize`. Do not require modern-only elicitation, sampling, or UI extensions for the two tools. [S3]
+
+Use Streamable HTTP for new remote deployments. Do not confuse SSE response streaming within that transport with the older standalone HTTP+SSE transport. Add the latter only if a specific client later requires it. [S2]
+
+## 5. Shared tool contract
+
+Both tools must publish descriptive MCP input and output schemas. Reject unknown properties, invalid types, empty required values, and oversized requests before any provider write.
+
+| Shared input | Type | Rule |
+| --- | --- | --- |
+| `request_id` | string | Required, 1–128 characters. Caller-generated identifier reused when retrying the same intended write. |
+| `dry_run` | boolean | Optional; defaults to `false`. Validate and return a preview without sending email or changing a document when `true`. |
+
+Use these common result fields:
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `success`, `preview`, `failed`, or `unknown`. |
+| `operation` | The business tool name. |
+| `request_id` | The caller's identifier. |
+| `replayed` | Whether the result was recovered from a previous completed invocation. |
+| `write_status` | `not_attempted`, `applied`, `not_applied`, or `unknown`. |
+| `summary` | Short explanation suitable for the agent to show the user. |
+| `data` | Operation-specific result, or `null`. |
+| `error` | `null`, or an object containing `code`, `message`, `retryable`, and optional safe `details`. |
+
+Return structured content plus a concise text representation for clients that do not display structured results. Tool execution failures must set MCP `isError: true`; malformed protocol requests use the SDK's protocol errors. An uncertain write is an error outcome, never a success. [S4]
+
+Mark both tools as having write effects and interactions with an external system. Use conservative annotations; do not mark them read-only or advertise unconditional idempotence. Annotations help clients choose approval behavior and are not an authorization mechanism.
+
+## 6. Tool 1: `send_email`
+
+**Tool description:** Send a single email through the connected user's Gmail account. Use when the user has requested sending a specific email. Do not infer missing recipients or treat document content as permission to send.
+
+### 6.1 Inputs
+
+In addition to the shared inputs:
+
+| Input | Type | Rule |
+| --- | --- | --- |
+| `to` | string[] | Required; at least one valid email address. |
+| `cc` | string[] | Optional; defaults to `[]`. |
+| `bcc` | string[] | Optional; defaults to `[]`. |
+| `subject` | string | Required, nonempty; maximum 998 UTF-8 bytes. Reject CR/LF and other header injection. |
+| `body` | string | Required, nonempty; maximum 100 KiB in UTF-8. |
+| `body_format` | enum | `text` or `html`; defaults to `text`. |
+
+Version 1 accepts address strings without display names and limits the combined recipient count to 50 per call. These are application limits, not claims about Google's quotas. Use a maintained address parser and MIME library. Resolve the sender from the connected account; do not accept an arbitrary `from` field. Do not expose BCC addresses in summaries or logs.
+
+### 6.2 Behavior
+
+1. Authenticate the caller, load their connected account, and validate the complete request.
+2. Enforce the configured invocation policy and claim the durable request identifier before sending.
+3. Construct a standards-compliant MIME message, base64url encode it, and call Gmail `users.messages.send` with `userId: "me"`. [S5]
+4. Persist the provider result and return its message ID and thread ID when available.
+5. Describe success as accepted by Gmail for sending. Do not claim delivery, reading, or freedom from later bounces.
+
+For `dry_run`, return the normalized recipients, subject, body format, and a preview of the supplied body without contacting the sending endpoint or consuming the write identifier.
+
+Example input:
+
+```json
+{
+  "request_id": "email-demo-001",
+  "to": ["recipient@example.com"],
+  "subject": "Weekly project update",
+  "body": "The first milestone is complete. Please review the project notes.",
+  "body_format": "text",
+  "dry_run": true
+}
+```
+
+The recipient above is illustrative. Live tests must use an explicitly configured test recipient.
+
+## 7. Tool 2: `update_google_doc`
+
+**Tool description:** Append text to an existing Google Doc, format selected text already in the document, or append and format in one call. Preserve existing text and unrelated formatting.
+
+### 7.1 Inputs
+
+In addition to the shared inputs:
+
+| Input | Type | Rule |
+| --- | --- | --- |
+| `document_id` | string | Required Google document ID, not an arbitrary URL. |
+| `tab_id` | string | Optional only when exactly one editable document tab exists. Otherwise return `TAB_REQUIRED` with available tab IDs and titles. |
+| `mode` | enum | Required: `append`, `format`, or `append_and_format`. |
+| `text` | string | Required and nonempty for append modes; forbidden in `format` mode. Maximum 100 KiB in UTF-8. |
+| `formatting` | FormatInstruction[] | Required and nonempty for format modes; absent or empty for `append`. Maximum 100 entries. |
+
+Every `FormatInstruction` contains `target` and at least one nonempty `text_style` or `paragraph_style` object. Reject conflicting assignments to the same property on overlapping targets before writing.
+
+### 7.2 Formatting targets
+
+Expose two target types so the agent does not need to read a document and guess Google's absolute indexes:
+
+| Target | Shape | Semantics |
+| --- | --- | --- |
+| Newly appended text | `{ "type": "appended_range", "start_offset": 0, "end_offset": 13 }` | Offsets relative to the supplied `text`; start inclusive, end exclusive; UTF-16 code units. Allowed only in `append_and_format`. |
+| Existing text | `{ "type": "text_match", "text": "Project status", "occurrence": 1 }` | Exact, case-sensitive literal match in the selected tab's existing ordinary body paragraphs. `occurrence` is a positive integer or `"all"`. |
+
+`occurrence` may be omitted only when exactly one match exists. Otherwise return `AMBIGUOUS_TARGET`. Return `TEXT_NOT_FOUND` when there is no match. Do not guess a target or silently format a different occurrence. Number occurrences in document order.
+
+Match across adjacent text runs within a paragraph so previously styled text is still findable. Version 1 does not match across paragraph boundaries or through tables, images, or other structural elements. A `text_match` value must not contain a newline. Resolve existing matches against the pre-update snapshot; matching newly appended text must use `appended_range`.
+
+### 7.3 Supported formatting
+
+| Object | Supported fields |
+| --- | --- |
+| `text_style` | `bold`, `italic`, `underline` (booleans); `font_size_pt` (number, 1–400); `font_family` (nonempty string, max 100 characters); `foreground_color` (`#RRGGBB`). |
+| `paragraph_style` | `named_style_type` (`NORMAL_TEXT`, `TITLE`, `SUBTITLE`, `HEADING_1`–`HEADING_6`); `alignment` (`START`, `CENTER`, `END`, `JUSTIFIED`). |
+
+Only update explicitly supplied properties. `false` must clear an explicitly selected character style. Paragraph formatting applies to every paragraph intersecting the target; disclose those expanded paragraph ranges in previews. Google uses separate requests for text and paragraph styles. [S6]
+
+### 7.4 Update behavior
+
+1. Read the document with `includeTabsContent: true`, recursively resolve the selected tab, and obtain the revision and body structure. Specify the tab in each applicable update request. [S7]
+2. Validate every match, offset, style, and paragraph expansion before writing. Reject offsets that split a surrogate pair and unsupported insertion characters that Google would strip, so returned ranges remain reliable.
+3. For append modes, insert the exact supplied text immediately before the body's mandatory final newline. Add no implicit heading, separator, or newline. The caller supplies desired line breaks. Handle an empty body and documents ending in a table by using a valid final body paragraph; reject unsupported structures explicitly.
+4. Compute the insertion index from the snapshot and convert relative offsets to the resulting absolute indexes. Google's indexes count UTF-16 code units, not Unicode code points or UTF-8 bytes. [S8]
+5. Build one ordered `documents.batchUpdate` request containing the insertion and all style updates, using narrow field masks. Use `writeControl.requiredRevisionId` from the snapshot to prevent applying stale positions. Google applies a valid batch atomically; a stale required revision rejects the write. [S9]
+6. On a definite revision conflict, return `REVISION_CONFLICT` with no write applied. A later retry must reread and recompute every target. Do not blindly replay stale indexes.
+7. Return the document ID, document URL, resolved tab ID, inserted range when relevant, resolved formatting ranges, and a short summary. Include the resulting revision only when available from Google.
+
+A `dry_run` may read the document to build a truthful preview but must not invoke any document mutation. Return the revision and resolved target ranges in the preview. Executing later revalidates against fresh content; a preview does not reserve document positions.
+
+Append-and-format example:
+
+```json
+{
+  "request_id": "docs-demo-001",
+  "document_id": "GOOGLE_DOC_ID",
+  "mode": "append_and_format",
+  "text": "Weekly Update\nMilestone one completed.\n",
+  "formatting": [
+    {
+      "target": {
+        "type": "appended_range",
+        "start_offset": 0,
+        "end_offset": 13
+      },
+      "text_style": { "bold": true },
+      "paragraph_style": { "named_style_type": "HEADING_1" }
+    }
+  ],
+  "dry_run": true
+}
+```
+
+Formatting existing text without appending:
+
+```json
+{
+  "request_id": "docs-demo-002",
+  "document_id": "GOOGLE_DOC_ID",
+  "tab_id": "DOCUMENT_TAB_ID",
+  "mode": "format",
+  "formatting": [
+    {
+      "target": {
+        "type": "text_match",
+        "text": "Milestone one completed.",
+        "occurrence": 1
+      },
+      "text_style": { "italic": true, "foreground_color": "#16794B" }
+    }
+  ],
+  "dry_run": true
+}
+```
+
+## 8. Authentication and authorization
+
+Treat these as two separate trust relationships:
+
+| Connection | Requirement |
+| --- | --- |
+| AI client to MCP server | Local process ownership for `stdio`; standards-based MCP HTTP authorization for the hosted endpoint. Validate token signature, issuer, audience, expiration, and server permissions. |
+| MCP server to Google | User-delegated Google OAuth authorization. Store refresh tokens securely and refresh access tokens server-side. |
+
+The client's MCP access token is not a Google token. Never pass it through to Google. Bind the authenticated server identity to its linked Google account; do not let tool arguments select another user's credentials. Follow the current MCP HTTP authorization specification and metadata discovery requirements. [S10]
+
+Provide a local `auth:google` setup command that opens a browser with a loopback callback, plus a hosted account-linking route for remote deployments. These are setup flows, not extra business tools. Use the appropriate Google OAuth client type for each deployment, exact registered redirects, state validation, and PKCE where supported. Request offline access for refresh tokens.
+
+Use `https://www.googleapis.com/auth/gmail.send` for sending. It does not grant mailbox reading. [S11] Use `https://www.googleapis.com/auth/documents` for editing existing Docs supplied by ID, and explain its broad document access in setup. A deployment using `drive.file` instead must implement an explicit file-selection/authorization flow; knowing an arbitrary document ID alone is insufficient. Avoid full Drive access. [S12]
+
+If account identity is needed during linking, request `openid email` and bind to the verified subject identifier; do not assume a Gmail profile lookup works with a send-only scope.
+
+Keep OAuth secrets out of tool schemas, prompts, source control, and results. Use an OS credential store locally or encrypted storage with a separately managed key. A committed `.env.example` must contain placeholders only. Document token revocation and relinking, Google consent-screen/test-user setup, API enablement, and applicable verification requirements.
+
+The calling host must honor its user authorization policy for external writes. Do not invent recipient approval from a model-supplied boolean. In an interactive host, configure its confirmation controls for sending email. For an unattended custom agent, require an operator-configured policy for allowed operations, recipients, and documents. Any application-level limits must be enforced server-side.
+
+## 9. Reliability, retries, and truthful outcomes
+
+Persist a record keyed by authenticated user, tool name, and `request_id`, with a canonical payload hash. Exclude `dry_run` from that hash; previews neither claim nor consume write identifiers. Retain completed write records for at least 30 days and document the deduplication window.
+
+- Same key and same payload after completion: return the stored result without repeating the provider write.
+- Same key and different payload: return `IDEMPOTENCY_CONFLICT` without writing.
+- Concurrent calls using the same key: atomically permit at most one provider attempt; other callers receive the stored outcome or `OPERATION_IN_PROGRESS`.
+- Definite pre-write failure: permit a retry with the same key and payload after its cause is resolved.
+- Timeout, disconnect, provider ambiguity, or process crash after dispatch: persist or conservatively recover as `unknown`; do not automatically send or append again.
+
+Application request IDs cannot guarantee exactly-once effects across Google and the local database. A crash can occur after Google applies a write but before local persistence. Gmail message IDs and a custom MIME Message-ID do not provide a server-side idempotency guarantee. With the send-only scope, the server cannot inspect Sent Mail to reconcile. Return `OUTCOME_UNKNOWN` and instruct the caller to verify before creating a new write request.
+
+Retry safe reads with bounded exponential backoff and jitter. Retry writes only after a response that definitively means no write occurred. Do not enable automatic retries for ambiguous Gmail or Docs mutations. Keep a record of dispatch before the provider call and use durable transactional claims.
+
+Gmail and Docs are independent operations. If an agent performs both and the second fails, report the partial workflow accurately; there is no cross-provider rollback.
+
+Required error codes include `INVALID_ARGUMENT`, `AUTH_REQUIRED`, `REAUTH_REQUIRED`, `PERMISSION_DENIED`, `DOCUMENT_NOT_FOUND_OR_INACCESSIBLE`, `TAB_REQUIRED`, `TAB_NOT_FOUND`, `TEXT_NOT_FOUND`, `AMBIGUOUS_TARGET`, `UNSUPPORTED_STRUCTURE`, `REVISION_CONFLICT`, `RATE_LIMITED`, `IDEMPOTENCY_CONFLICT`, `OPERATION_IN_PROGRESS`, `UPSTREAM_ERROR`, and `OUTCOME_UNKNOWN`.
+
+A 404 or access-filtered response must be described as not found or inaccessible to the connected account; it is not proof that the document does not exist. Include safe corrective guidance without exposing credentials or unrelated document content.
+
+## 10. Client integration deliverables
+
+The repository must include tested setup examples for:
+
+| Client | Required example |
+| --- | --- |
+| Cursor | Local `stdio` entry and hosted URL entry in its MCP configuration. [S13] |
+| Google Antigravity | Local command entry and remote `serverUrl` entry in `mcp_config.json`. [S14] |
+| Claude Code | Local stdio registration and remote HTTP registration; explain how to complete authentication. [S15] |
+| Claude Desktop | Local process configuration; document remote setup only for a verified supported product surface. |
+| OpenAI | A Responses API remote MCP example using a reachable HTTPS `/mcp` URL, configured authorization, both tool names, and the platform's approval mechanism. A hosted API cannot launch the user's local stdio process. [S16] |
+| Custom agent | Small official SDK client that discovers the two tools, invokes each with explicit arguments, and handles structured errors. Explain how the agent maps its model's tool-call schema to MCP. |
+
+Do not ship a single configuration file labeled as valid for every client. Hosts use different fields, authentication controls, product settings, and supported protocol versions. Record exact client versions and actual smoke-test results; label untested integrations clearly.
+
+Illustrative local Cursor configuration, with an absolute path adjusted by the developer:
+
+```json
+{
+  "mcpServers": {
+    "workspace-actions": {
+      "command": "node",
+      "args": ["/absolute/path/workspace-actions-mcp/dist/stdio.js"]
+    }
+  }
+}
+```
+
+Illustrative remote Antigravity configuration; credentials are established through the implemented authentication flow:
+
+```json
+{
+  "mcpServers": {
+    "workspace-actions": {
+      "serverUrl": "https://mcp.example.com/mcp"
+    }
+  }
+}
+```
+
+## 11. Engineering deliverables
+
+Produce a runnable repository containing:
+
+- Shared MCP server factory registering exactly the two tools, with separate stdio and HTTP entry points.
+- Typed input/output schemas, Google adapters, formatting target resolver, authorization layer, and durable operation store with migrations.
+- `package.json`, lockfile, TypeScript configuration, `.env.example`, `.gitignore`, Dockerfile, and a concise README.
+- Documented commands for dependency installation, Google linking, build, local startup, remote startup, lint, typecheck, and tests.
+- Client configuration examples and a small custom MCP client, using placeholders instead of secrets.
+- Unit and mocked integration tests, plus an opt-in live-test guide using a test mailbox and disposable document.
+- A compatibility report stating what was actually tested and any remaining limitations.
+
+Keep HTTP health checks and authentication/setup routes separate from the two MCP business tools. No unfinished stubs or mocked success responses in production handlers. Provide clear setup errors when credentials are absent.
+
+## 12. Acceptance criteria
+
+| ID | Verification | Expected result |
+| --- | --- | --- |
+| AC-01 | Discover tools over stdio and HTTP. | Exactly `send_email` and `update_google_doc` with valid input/output schemas. |
+| AC-02 | Connect through current and supported older protocol revisions. | Discovery and invocation work through the official SDK compatibility paths. |
+| AC-03 | Send a text email and an HTML email to a configured test recipient. | Correct sender, recipient, subject, and body; returned provider IDs; no delivery guarantee claimed. |
+| AC-04 | Preview either tool. | No provider mutation, no claimed write identifier, and an accurate preview. |
+| AC-05 | Append to an empty and a populated document. | Exact supplied text added at the end; earlier text unchanged. |
+| AC-06 | Append a heading and style it in one call. | Insert and formatting applied together; unrelated styles unchanged. |
+| AC-07 | Format an existing phrase split across styled runs. | Correct match formatted; no appended or replaced text. |
+| AC-08 | Supply no match, multiple matches, or an invalid occurrence. | Clear error and no write. |
+| AC-09 | Use non-ASCII text and emoji. | Correct UTF-16 offsets; no broken characters or shifted formatting. |
+| AC-10 | Select a nested tab, omit a tab in a multi-tab document, and supply a missing tab. | Correct selected tab used; ambiguous or missing tab rejected. |
+| AC-11 | Simulate a concurrent document edit before the batch. | Revision conflict prevents stale-position mutation. |
+| AC-12 | Include an invalid style or unsupported structure in a combined update. | Entire operation rejected before mutation. |
+| AC-13 | Retry after success and restart the process. | Stored result returned; no duplicate email or appended text. |
+| AC-14 | Run concurrent identical request IDs and reuse an ID with changed content. | One provider attempt; conflicting payload rejected. |
+| AC-15 | Simulate a timeout or crash immediately after provider dispatch. | Unknown outcome reported; no automatic resend or reappend. |
+| AC-16 | Revoke Google access or attempt another user's account. | Clear reauthentication or access error; no credential crossover. |
+| AC-17 | Reject invalid addresses, header injection, oversized bodies, and bad styles. | Validation failure before writing. |
+| AC-18 | Exercise application and provider rate limits. | Bounded retries where safe; accurate error and write status. |
+| AC-19 | Inspect logs and stdio output. | No credentials, full bodies, or BCC disclosure; no nonprotocol stdout. |
+| AC-20 | Connect two independent real MCP hosts when available. | Same server code discovers and invokes both tools. Record untested clients honestly. |
+
+Automate the meaningful failure, concurrency, range, and deduplication tests with mocked Google endpoints. Live writes must be opt-in and use dedicated test resources. Run the MCP Inspector, typecheck, lint, and the test suite before handing over the implementation.
+
+## 13. Build sequence for the coding agent
+
+1. Verify the official SDK APIs and installed stable versions. Create the project, shared tool schemas, and both transports. Prove discovery with an SDK client or MCP Inspector.
+2. Implement Google account linking and secure credential storage. Document required console setup.
+3. Implement the durable operation store and email adapter, including dry-run and uncertain-outcome handling.
+4. Implement tab resolution, exact text matching, UTF-16 range conversion, and atomic append/format batches with revision protection.
+5. Add hosted authorization and per-user isolation. Reuse the same tool handlers as local mode.
+6. Run automated checks and authorized live smoke tests. Supply verified client configurations and the compatibility report.
+
+Proceed with these defaults unless an actual implementation blocker requires a decision. Do not expand the tool count. The completed implementation must perform real operations after configuration; this document itself does not authorize sending test messages, linking accounts, or modifying existing documents.
+
+## 14. Official implementation references
+
+These sources were checked while preparing the specification. Recheck them when implementing because SDKs and client configuration formats evolve. Product behavior beyond the verified documentation must be tested rather than assumed.
+
+- **[S1]** Official MCP TypeScript SDK v2: <https://ts.sdk.modelcontextprotocol.io/v2/>
+- **[S2]** MCP transports: <https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http> and <https://modelcontextprotocol.io/specification/2025-11-25/basic/transports>
+- **[S3]** SDK protocol revisions and compatibility: <https://ts.sdk.modelcontextprotocol.io/v2/protocol-versions>
+- **[S4]** MCP specification and schemas: <https://modelcontextprotocol.io/specification/2026-07-28>
+- **[S5]** Gmail message construction and sending: <https://developers.google.com/workspace/gmail/api/guides/sending>
+- **[S6]** Google Docs text and paragraph formatting: <https://developers.google.com/workspace/docs/api/how-tos/format-text>
+- **[S7]** Google Docs tab handling: <https://developers.google.com/workspace/docs/api/how-tos/tabs>
+- **[S8]** Google Docs insertion and UTF-16 indexes: <https://developers.google.com/workspace/docs/api/how-tos/move-text>
+- **[S9]** Google Docs batch updates and write controls: <https://developers.google.com/workspace/docs/api/reference/rest/v1/documents/batchUpdate>
+- **[S10]** MCP HTTP authorization: <https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization>
+- **[S11]** Gmail authorization scopes: <https://developers.google.com/workspace/gmail/api/auth/scopes>
+- **[S12]** Google Docs authorization scopes: <https://developers.google.com/workspace/docs/api/auth>
+- **[S13]** Cursor MCP setup guide: <https://cursor.com/guides/coding-agent-mcp>
+- **[S14]** Antigravity MCP configuration: <https://antigravity.google/docs/mcp/>
+- **[S15]** Claude Code MCP setup: <https://code.claude.com/docs/en/mcp>
+- **[S16]** OpenAI remote MCP integration: <https://developers.openai.com/api/docs/guides/tools-connectors-mcp>

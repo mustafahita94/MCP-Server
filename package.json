@@ -1,0 +1,55 @@
+{
+  "name": "workspace-actions-mcp",
+  "version": "1.0.0",
+  "description": "MCP server exposing send_email and update_google_doc for Gmail and Google Docs",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "bin": {
+    "workspace-actions-mcp": "./dist/stdio.js",
+    "workspace-actions-mcp-http": "./dist/http.js",
+    "workspace-actions-auth-google": "./dist/cli/auth-google.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.eslint.json --noEmit",
+    "lint": "eslint -c eslint.config.js src tests examples",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "start:stdio": "node dist/stdio.js",
+    "start:http": "node dist/http.js",
+    "auth:google": "node dist/cli/auth-google.js",
+    "migrate": "node dist/cli/migrate.js",
+    "dev:stdio": "tsx src/stdio.ts",
+    "dev:http": "tsx src/http.ts",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "mcp",
+    "gmail",
+    "google-docs",
+    "model-context-protocol"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.5.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.5.0",
+    "googleapis": "^148.0.0",
+    "jose": "^6.0.11",
+    "nodemailer": "^6.10.1",
+    "open": "^10.1.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "@types/nodemailer": "^6.4.17",
+    "@typescript-eslint/eslint-plugin": "^8.33.1",
+    "@typescript-eslint/parser": "^8.33.1",
+    "eslint": "^9.28.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.1"
+  }
+}

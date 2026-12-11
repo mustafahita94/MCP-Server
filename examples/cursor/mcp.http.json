@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "workspace-actions": {
+      "url": "https://mcp.example.com/mcp"
+    }
+  }
+}

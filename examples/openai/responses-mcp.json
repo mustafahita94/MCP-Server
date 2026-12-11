@@ -1,0 +1,13 @@
+{
+  "model": "gpt-5",
+  "tools": [
+    {
+      "type": "mcp",
+      "server_label": "workspace-actions",
+      "server_url": "https://mcp.example.com/mcp",
+      "require_approval": "always",
+      "allowed_tools": ["send_email", "update_google_doc"]
+    }
+  ],
+  "input": "Send a dry-run status email to recipient@example.com and preview an append to the project notes doc."
+}

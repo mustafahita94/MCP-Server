@@ -1,0 +1,7 @@
+{
+  "allow_send_email": true,
+  "allow_update_google_doc": true,
+  "allowed_recipient_domains": ["example.com"],
+  "allowed_document_ids": ["REPLACE_WITH_DOC_ID"],
+  "max_requests_per_minute": 30
+}

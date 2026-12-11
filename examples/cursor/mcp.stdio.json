@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "workspace-actions": {
+      "command": "node",
+      "args": ["/absolute/path/workspace-actions-mcp/dist/stdio.js"],
+      "env": {
+        "DATA_DIR": "/absolute/path/workspace-actions-mcp/data"
+      }
+    }
+  }
+}

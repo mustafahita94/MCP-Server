@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.local
+credentials.json
+*.log
+.DS_Store
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.vscode/
+.idea/
+tmp/
+.live/
