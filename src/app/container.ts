@@ -9,6 +9,11 @@ import type { EmailProvider } from "../email/email-provider.js";
 import { DocsClient } from "../docs/docs-client.js";
 import { SqliteOperationStore } from "../store/sqlite-operation-store.js";
 import type { OperationStore } from "../store/operation-store.js";
+import {
+  LibsqlDatabase,
+  NodeSqliteDatabase,
+  type SqlDatabase,
+} from "../store/sql-database.js";
 
 export type AppContainer = {
   config: AppConfig;
@@ -22,13 +27,24 @@ export type AppContainer = {
   close: () => void;
 };
 
+function openDatabase(config: AppConfig): SqlDatabase {
+  if (config.tursoDatabaseUrl) {
+    return LibsqlDatabase.open({
+      url: config.tursoDatabaseUrl,
+      authToken: config.tursoAuthToken,
+    });
+  }
+  return NodeSqliteDatabase.open(config.dbPath);
+}
+
 export async function createContainer(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<AppContainer> {
   const config = loadConfig(env);
   const logger = createLogger(config.logLevel);
-  const sqliteStore = new SqliteOperationStore({
-    dbPath: config.dbPath,
+  const db = openDatabase(config);
+  const sqliteStore = await SqliteOperationStore.create({
+    db,
     retentionDays: config.operationRetentionDays,
   });
   const recovered = await sqliteStore.recoverAbandoned();
@@ -56,4 +72,14 @@ export async function createContainer(
       sqliteStore.close();
     },
   };
+}
+
+/** Reuse one container across warm serverless invocations. */
+let cachedContainer: Promise<AppContainer> | undefined;
+
+export function getSharedContainer(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<AppContainer> {
+  cachedContainer ??= createContainer(env);
+  return cachedContainer;
 }

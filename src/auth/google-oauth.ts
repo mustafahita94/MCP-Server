@@ -257,7 +257,7 @@ export async function runLocalGoogleLinking(options: {
   }
 
   const identity = identityFromIdToken(tokens.idToken);
-  options.credentialStore.saveLinkedAccount({
+  await options.credentialStore.saveLinkedAccount({
     principal: options.principal,
     googleSub: identity.sub,
     email: identity.email,

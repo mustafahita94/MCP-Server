@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "workspace-actions": {
-      "url": "https://mcp.example.com/mcp"
+      "url": "https://your-app.vercel.app/mcp"
     }
   }
 }

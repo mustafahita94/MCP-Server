@@ -97,10 +97,6 @@ export async function verifyBearerToken(
 
 export function unauthorizedResponse(config: AppConfig): Response {
   const resource = config.mcpPublicUrl ?? "http://127.0.0.1/mcp";
-  const metadata = new URL("/.well-known/oauth-protected-resource", resource)
-    .toString()
-    .replace(/\/mcp\/\.well-known/, "/.well-known");
-  // Prefer absolute well-known on the public origin.
   const origin = new URL(resource).origin;
   const resourceMetadata = `${origin}/.well-known/oauth-protected-resource`;
 

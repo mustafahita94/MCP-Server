@@ -17,8 +17,8 @@ export class GoogleTokenProvider {
     private readonly credentials: CredentialStore,
   ) {}
 
-  getLinkedAccount(principal: Principal): LinkedGoogleAccount {
-    const account = this.credentials.getLinkedAccount(principal.userId);
+  async getLinkedAccount(principal: Principal): Promise<LinkedGoogleAccount> {
+    const account = await this.credentials.getLinkedAccount(principal.userId);
     if (!account) {
       throw new AppError({
         code: "AUTH_REQUIRED",
@@ -34,7 +34,7 @@ export class GoogleTokenProvider {
     accessToken: string;
     account: LinkedGoogleAccount;
   }> {
-    const account = this.getLinkedAccount(principal);
+    const account = await this.getLinkedAccount(principal);
     const cached = this.cache.get(principal.userId);
     if (cached && cached.expiresAt > Date.now() + 60_000) {
       return { accessToken: cached.accessToken, account };
@@ -72,14 +72,14 @@ export class GoogleTokenProvider {
   }
 
   async revoke(principal: Principal): Promise<void> {
-    const account = this.credentials.getLinkedAccount(principal.userId);
+    const account = await this.credentials.getLinkedAccount(principal.userId);
     if (account) {
       try {
         await revokeGoogleToken(account.refreshToken);
       } catch {
         // best effort
       }
-      this.credentials.deleteLinkedAccount(principal.userId);
+      await this.credentials.deleteLinkedAccount(principal.userId);
       this.cache.delete(principal.userId);
     }
   }

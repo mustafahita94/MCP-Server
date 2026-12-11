@@ -61,7 +61,7 @@ export function registerTools(
           });
         },
         preview: async () => {
-          const account = container.tokens.getLinkedAccount(principal);
+          const account = await container.tokens.getLinkedAccount(principal);
           return {
             summary: `Preview email to ${input.to.join(", ")} with subject "${input.subject}"`,
             data: {
@@ -79,7 +79,7 @@ export function registerTools(
           };
         },
         execute: async () => {
-          const account = container.tokens.getLinkedAccount(principal);
+          const account = await container.tokens.getLinkedAccount(principal);
           const messageId = `<${randomBytes(16).toString("hex")}@workspace-actions-mcp.local>`;
           const receipt = await container.email.send(principal, {
             from: account.email,

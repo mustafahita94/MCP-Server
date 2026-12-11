@@ -6,8 +6,8 @@ import {
 } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
 import type { AppConfig } from "../config/env.js";
+import type { SqlDatabase } from "../store/sql-database.js";
 import type { Principal } from "./principal.js";
 
 export type LinkedGoogleAccount = {
@@ -31,7 +31,7 @@ type StoredAccountRow = {
 
 export class CredentialStore {
   constructor(
-    private readonly db: DatabaseSync,
+    private readonly db: SqlDatabase,
     private readonly config: AppConfig,
   ) {
     if (!existsSync(config.dataDir)) {
@@ -39,10 +39,11 @@ export class CredentialStore {
     }
   }
 
-  getLinkedAccount(userId: string): LinkedGoogleAccount | null {
-    const row = this.db
-      .prepare("SELECT * FROM google_accounts WHERE user_id = ?")
-      .get(userId) as StoredAccountRow | undefined;
+  async getLinkedAccount(userId: string): Promise<LinkedGoogleAccount | null> {
+    const row = await this.db.get<StoredAccountRow>(
+      "SELECT * FROM google_accounts WHERE user_id = ?",
+      [userId],
+    );
     if (!row) return null;
 
     const refreshToken = this.readRefreshToken(row);
@@ -58,33 +59,31 @@ export class CredentialStore {
     };
   }
 
-  saveLinkedAccount(account: {
+  async saveLinkedAccount(account: {
     principal: Principal;
     googleSub: string;
     email: string;
     scopes: string[];
     refreshToken: string;
-  }): LinkedGoogleAccount {
+  }): Promise<LinkedGoogleAccount> {
     const updatedAt = new Date().toISOString();
     const ciphertext = this.encrypt(account.refreshToken);
     const credentialRef = this.config.isHosted
       ? null
       : this.writeLocalSecret(account.principal.userId, account.refreshToken);
 
-    this.db
-      .prepare(
-        `INSERT INTO google_accounts (
-          user_id, google_sub, email, scopes, refresh_token_ciphertext, credential_ref, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(user_id) DO UPDATE SET
-          google_sub = excluded.google_sub,
-          email = excluded.email,
-          scopes = excluded.scopes,
-          refresh_token_ciphertext = excluded.refresh_token_ciphertext,
-          credential_ref = excluded.credential_ref,
-          updated_at = excluded.updated_at`,
-      )
-      .run(
+    await this.db.run(
+      `INSERT INTO google_accounts (
+        user_id, google_sub, email, scopes, refresh_token_ciphertext, credential_ref, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        google_sub = excluded.google_sub,
+        email = excluded.email,
+        scopes = excluded.scopes,
+        refresh_token_ciphertext = excluded.refresh_token_ciphertext,
+        credential_ref = excluded.credential_ref,
+        updated_at = excluded.updated_at`,
+      [
         account.principal.userId,
         account.googleSub,
         account.email,
@@ -92,7 +91,8 @@ export class CredentialStore {
         this.config.isHosted ? ciphertext : null,
         credentialRef,
         updatedAt,
-      );
+      ],
+    );
 
     return {
       userId: account.principal.userId,
@@ -104,10 +104,11 @@ export class CredentialStore {
     };
   }
 
-  deleteLinkedAccount(userId: string): void {
-    const row = this.db
-      .prepare("SELECT * FROM google_accounts WHERE user_id = ?")
-      .get(userId) as StoredAccountRow | undefined;
+  async deleteLinkedAccount(userId: string): Promise<void> {
+    const row = await this.db.get<StoredAccountRow>(
+      "SELECT * FROM google_accounts WHERE user_id = ?",
+      [userId],
+    );
     if (row?.credential_ref) {
       try {
         const path = join(this.config.dataDir, "credentials", row.credential_ref);
@@ -118,7 +119,49 @@ export class CredentialStore {
         // best effort
       }
     }
-    this.db.prepare("DELETE FROM google_accounts WHERE user_id = ?").run(userId);
+    await this.db.run("DELETE FROM google_accounts WHERE user_id = ?", [
+      userId,
+    ]);
+  }
+
+  async saveOAuthPending(input: {
+    state: string;
+    principal: Principal;
+    codeVerifier: string;
+  }): Promise<void> {
+    await this.db.run(
+      `INSERT INTO oauth_pending (state, principal_json, code_verifier, created_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(state) DO UPDATE SET
+         principal_json = excluded.principal_json,
+         code_verifier = excluded.code_verifier,
+         created_at = excluded.created_at`,
+      [
+        input.state,
+        JSON.stringify(input.principal),
+        input.codeVerifier,
+        new Date().toISOString(),
+      ],
+    );
+  }
+
+  async takeOAuthPending(state: string): Promise<{
+    principal: Principal;
+    codeVerifier: string;
+    createdAt: number;
+  } | null> {
+    const row = await this.db.get<{
+      principal_json: string;
+      code_verifier: string;
+      created_at: string;
+    }>("SELECT * FROM oauth_pending WHERE state = ?", [state]);
+    if (!row) return null;
+    await this.db.run("DELETE FROM oauth_pending WHERE state = ?", [state]);
+    return {
+      principal: JSON.parse(row.principal_json) as Principal,
+      codeVerifier: row.code_verifier,
+      createdAt: Date.parse(row.created_at),
+    };
   }
 
   private readRefreshToken(row: StoredAccountRow): string | null {
@@ -150,7 +193,6 @@ export class CredentialStore {
     if (this.config.tokenEncryptionKey) {
       return this.config.tokenEncryptionKey;
     }
-    // Local-mode machine key derived from data directory path.
     return scryptSync(`workspace-actions-mcp:${this.config.dataDir}`, "salt", 32);
   }
 

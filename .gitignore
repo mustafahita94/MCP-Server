@@ -1,5 +1,6 @@
 node_modules/
 dist/
+.next/
 coverage/
 .env
 .env.local
@@ -15,3 +16,4 @@ data/
 .idea/
 tmp/
 .live/
+next-env.d.ts

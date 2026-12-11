@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SqliteOperationStore } from "../../src/store/sqlite-operation-store.js";
+import { NodeSqliteDatabase } from "../../src/store/sql-database.js";
 import { successResult } from "../../src/mcp/result.js";
 
 const dirs: string[] = [];
@@ -17,8 +18,8 @@ describe("SqliteOperationStore", () => {
   it("claims once, replays completed results, and rejects conflicts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "wa-mcp-"));
     dirs.push(dir);
-    const store = new SqliteOperationStore({
-      dbPath: join(dir, "test.db"),
+    const store = await SqliteOperationStore.create({
+      db: NodeSqliteDatabase.open(join(dir, "test.db")),
       retentionDays: 30,
     });
 
@@ -56,8 +57,8 @@ describe("SqliteOperationStore", () => {
   it("marks expired dispatched claims as unknown", async () => {
     const dir = mkdtempSync(join(tmpdir(), "wa-mcp-"));
     dirs.push(dir);
-    const store = new SqliteOperationStore({
-      dbPath: join(dir, "test.db"),
+    const store = await SqliteOperationStore.create({
+      db: NodeSqliteDatabase.open(join(dir, "test.db")),
       retentionDays: 30,
       leaseMs: 1,
     });

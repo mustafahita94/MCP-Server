@@ -29,6 +29,15 @@ npm run build
 npm run auth:google
 ```
 
+## Hosted deploy (Vercel Hobby)
+
+See [`deployment-plan.md`](deployment-plan.md). Hosted mode needs:
+
+- Vercel project (Next.js app in this repo)
+- Turso database (`TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN`) — required on Vercel
+- JWT issuer (`MCP_AUTH_*`) and Google **Web** OAuth client
+- `TOKEN_ENCRYPTION_KEY`
+
 Add to your MCP host using an absolute path, for example Cursor:
 
 ```json
@@ -57,6 +66,8 @@ More client examples live under `examples/`.
 | `npm run migrate` | Apply SQLite migrations |
 | `npm run start:stdio` | Start MCP over stdio |
 | `npm run start:http` | Start Streamable HTTP on `/mcp` |
+| `npm run dev:vercel` | Next.js local server (Vercel-shaped routes) |
+| `npm run build:next` | Build the Next.js app for Vercel |
 
 ## Configuration
 

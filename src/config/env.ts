@@ -18,6 +18,8 @@ const envSchema = z.object({
   MCP_AUTH_ISSUER: z.string().url().optional(),
   MCP_AUTH_AUDIENCE: z.string().optional(),
   MCP_AUTH_JWKS_URI: z.string().url().optional(),
+  TURSO_DATABASE_URL: z.string().optional(),
+  TURSO_AUTH_TOKEN: z.string().optional(),
   HTTP_HOST: z.string().default("127.0.0.1"),
   HTTP_PORT: z.coerce.number().int().positive().default(3000),
   HTTP_ALLOWED_ORIGINS: z.string().optional(),
@@ -26,6 +28,7 @@ const envSchema = z.object({
   LIVE_TESTS: z.string().optional(),
   LIVE_TEST_RECIPIENT: z.string().optional(),
   LIVE_TEST_DOCUMENT_ID: z.string().optional(),
+  VERCEL: z.string().optional(),
 });
 
 export type AppConfig = {
@@ -56,6 +59,8 @@ export type AppConfig = {
   liveTests: boolean;
   liveTestRecipient: string | undefined;
   liveTestDocumentId: string | undefined;
+  tursoDatabaseUrl: string | undefined;
+  tursoAuthToken: string | undefined;
   isHosted: boolean;
 };
 
@@ -94,8 +99,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     mkdirSync(dataDir, { recursive: true });
   }
 
+  const onVercel = Boolean(parsed.data.VERCEL);
   const isHosted = Boolean(
-    parsed.data.MCP_PUBLIC_URL ||
+    onVercel ||
+      parsed.data.MCP_PUBLIC_URL ||
       parsed.data.MCP_AUTH_ISSUER ||
       parsed.data.MCP_AUTH_JWKS_URI,
   );
@@ -113,6 +120,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (!parsed.data.TOKEN_ENCRYPTION_KEY) {
       throw new Error("TOKEN_ENCRYPTION_KEY is required in hosted mode");
     }
+  }
+
+  if (onVercel && !parsed.data.TURSO_DATABASE_URL) {
+    throw new Error(
+      "TURSO_DATABASE_URL is required on Vercel (ephemeral filesystem cannot persist SQLite).",
+    );
   }
 
   const allowedOrigins = (parsed.data.HTTP_ALLOWED_ORIGINS ?? "")
@@ -149,6 +162,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     liveTests: parsed.data.LIVE_TESTS === "1",
     liveTestRecipient: parsed.data.LIVE_TEST_RECIPIENT,
     liveTestDocumentId: parsed.data.LIVE_TEST_DOCUMENT_ID,
+    tursoDatabaseUrl: parsed.data.TURSO_DATABASE_URL,
+    tursoAuthToken: parsed.data.TURSO_AUTH_TOKEN,
     isHosted,
   };
 }

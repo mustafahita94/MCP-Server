@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
 import type { ToolResult } from "../mcp/result.js";
 import type {
   ClaimResult,
   OperationKey,
   OperationStore,
 } from "./operation-store.js";
+import type { SqlDatabase } from "./sql-database.js";
 
 const DEFAULT_LEASE_MS = 5 * 60 * 1000;
 
@@ -46,6 +46,13 @@ CREATE TABLE IF NOT EXISTS google_accounts (
   credential_ref TEXT,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS oauth_pending (
+  state TEXT PRIMARY KEY,
+  principal_json TEXT NOT NULL,
+  code_verifier TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 `;
 
 type OperationRow = {
@@ -64,63 +71,68 @@ type OperationRow = {
 };
 
 export class SqliteOperationStore implements OperationStore {
-  private readonly db: DatabaseSync;
+  private readonly db: SqlDatabase;
   private readonly retentionDays: number;
   private readonly leaseMs: number;
 
   constructor(options: {
-    dbPath: string;
+    db: SqlDatabase;
     retentionDays: number;
     leaseMs?: number;
   }) {
-    this.db = new DatabaseSync(options.dbPath);
+    this.db = options.db;
     this.retentionDays = options.retentionDays;
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
-    this.db.exec("PRAGMA journal_mode = WAL;");
-    this.db.exec("PRAGMA foreign_keys = ON;");
-    this.migrate();
   }
 
-  private migrate(): void {
-    this.db.exec(INIT_SQL);
-    const existing = this.db
-      .prepare("SELECT id FROM schema_migrations WHERE id = ?")
-      .get("001_init") as { id: string } | undefined;
+  static async create(options: {
+    db: SqlDatabase;
+    retentionDays: number;
+    leaseMs?: number;
+  }): Promise<SqliteOperationStore> {
+    const store = new SqliteOperationStore(options);
+    await store.migrate();
+    return store;
+  }
+
+  private async migrate(): Promise<void> {
+    await this.db.exec(INIT_SQL);
+    const existing = await this.db.get<{ id: string }>(
+      "SELECT id FROM schema_migrations WHERE id = ?",
+      ["001_init"],
+    );
     if (!existing) {
-      this.db
-        .prepare(
-          "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
-        )
-        .run("001_init", new Date().toISOString());
+      await this.db.run(
+        "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+        ["001_init", new Date().toISOString()],
+      );
     }
+  }
+
+  getDatabase(): SqlDatabase {
+    return this.db;
   }
 
   async claim(key: OperationKey, payloadHash: string): Promise<ClaimResult> {
     const now = new Date();
     const nowIso = now.toISOString();
 
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const existing = this.db
-        .prepare(
-          `SELECT * FROM operations
-           WHERE user_id = ? AND tool_name = ? AND request_id = ?`,
-        )
-        .get(key.userId, key.toolName, key.requestId) as
-        | OperationRow
-        | undefined;
+    return this.db.transaction(async () => {
+      const existing = await this.db.get<OperationRow>(
+        `SELECT * FROM operations
+         WHERE user_id = ? AND tool_name = ? AND request_id = ?`,
+        [key.userId, key.toolName, key.requestId],
+      );
 
       if (!existing) {
         const operationId = randomUUID();
         const leaseExpires = new Date(now.getTime() + this.leaseMs).toISOString();
-        this.db
-          .prepare(
-            `INSERT INTO operations (
-              id, user_id, tool_name, request_id, payload_hash, state,
-              result_json, write_status, lease_expires_at, created_at, updated_at, completed_at
-            ) VALUES (?, ?, ?, ?, ?, 'claimed', NULL, NULL, ?, ?, ?, NULL)`,
-          )
-          .run(
+        await this.db.run(
+          `INSERT INTO operations (
+            id, user_id, tool_name, request_id, payload_hash, state,
+            result_json, write_status, lease_expires_at, created_at, updated_at, completed_at
+          ) VALUES (?, ?, ?, ?, ?, 'claimed', NULL, NULL, ?, ?, ?, NULL)`,
+          [
             operationId,
             key.userId,
             key.toolName,
@@ -129,18 +141,16 @@ export class SqliteOperationStore implements OperationStore {
             leaseExpires,
             nowIso,
             nowIso,
-          );
-        this.db.exec("COMMIT");
+          ],
+        );
         return { kind: "claimed", operationId };
       }
 
       if (existing.payload_hash !== payloadHash) {
-        this.db.exec("COMMIT");
         return { kind: "conflict" };
       }
 
       if (existing.state === "completed" && existing.result_json) {
-        this.db.exec("COMMIT");
         return {
           kind: "replay",
           result: {
@@ -151,7 +161,6 @@ export class SqliteOperationStore implements OperationStore {
       }
 
       if (existing.state === "unknown" && existing.result_json) {
-        this.db.exec("COMMIT");
         return {
           kind: "unknown",
           result: {
@@ -163,19 +172,17 @@ export class SqliteOperationStore implements OperationStore {
 
       if (existing.state === "failed_before_write") {
         const leaseExpires = new Date(now.getTime() + this.leaseMs).toISOString();
-        this.db
-          .prepare(
-            `UPDATE operations
-             SET state = 'claimed',
-                 result_json = NULL,
-                 write_status = NULL,
-                 lease_expires_at = ?,
-                 updated_at = ?,
-                 completed_at = NULL
-             WHERE id = ?`,
-          )
-          .run(leaseExpires, nowIso, existing.id);
-        this.db.exec("COMMIT");
+        await this.db.run(
+          `UPDATE operations
+           SET state = 'claimed',
+               result_json = NULL,
+               write_status = NULL,
+               lease_expires_at = ?,
+               updated_at = ?,
+               completed_at = NULL
+           WHERE id = ?`,
+          [leaseExpires, nowIso, existing.id],
+        );
         return { kind: "claimed", operationId: existing.id };
       }
 
@@ -200,82 +207,67 @@ export class SqliteOperationStore implements OperationStore {
               retryable: false,
             },
           } satisfies ToolResult;
-          this.db
-            .prepare(
-              `UPDATE operations
-               SET state = 'unknown',
-                   result_json = ?,
-                   write_status = 'unknown',
-                   updated_at = ?,
-                   completed_at = ?
-               WHERE id = ?`,
-            )
-            .run(
-              JSON.stringify(unknownResult),
-              nowIso,
-              nowIso,
-              existing.id,
-            );
-          this.db.exec("COMMIT");
+          await this.db.run(
+            `UPDATE operations
+             SET state = 'unknown',
+                 result_json = ?,
+                 write_status = 'unknown',
+                 updated_at = ?,
+                 completed_at = ?
+             WHERE id = ?`,
+            [JSON.stringify(unknownResult), nowIso, nowIso, existing.id],
+          );
           return { kind: "unknown", result: unknownResult };
         }
 
         const leaseExpires = new Date(now.getTime() + this.leaseMs).toISOString();
-        this.db
-          .prepare(
-            `UPDATE operations
-             SET state = 'claimed',
-                 lease_expires_at = ?,
-                 updated_at = ?,
-                 completed_at = NULL,
-                 result_json = NULL,
-                 write_status = NULL
-             WHERE id = ?`,
-          )
-          .run(leaseExpires, nowIso, existing.id);
-        this.db.exec("COMMIT");
+        await this.db.run(
+          `UPDATE operations
+           SET state = 'claimed',
+               lease_expires_at = ?,
+               updated_at = ?,
+               completed_at = NULL,
+               result_json = NULL,
+               write_status = NULL
+           WHERE id = ?`,
+          [leaseExpires, nowIso, existing.id],
+        );
         return { kind: "claimed", operationId: existing.id };
       }
 
-      this.db.exec("COMMIT");
       return { kind: "in_progress" };
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 
   async markDispatched(operationId: string): Promise<void> {
     const nowIso = new Date().toISOString();
     const leaseExpires = new Date(Date.now() + this.leaseMs).toISOString();
-    this.db
-      .prepare(
-        `UPDATE operations
-         SET state = 'dispatched', lease_expires_at = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(leaseExpires, nowIso, operationId);
+    await this.db.run(
+      `UPDATE operations
+       SET state = 'dispatched', lease_expires_at = ?, updated_at = ?
+       WHERE id = ?`,
+      [leaseExpires, nowIso, operationId],
+    );
   }
 
   async complete(operationId: string, result: ToolResult): Promise<void> {
     const nowIso = new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE operations
-         SET state = 'completed',
-             result_json = ?,
-             write_status = ?,
-             updated_at = ?,
-             completed_at = ?
-         WHERE id = ?`,
-      )
-      .run(
+    await this.db.run(
+      `UPDATE operations
+       SET state = 'completed',
+           result_json = ?,
+           write_status = ?,
+           updated_at = ?,
+           completed_at = ?
+       WHERE id = ?`,
+      [
         JSON.stringify(result),
         result.write_status,
         nowIso,
         nowIso,
         operationId,
-      );
+      ],
+    );
   }
 
   async failBeforeWrite(
@@ -283,49 +275,46 @@ export class SqliteOperationStore implements OperationStore {
     result: ToolResult,
   ): Promise<void> {
     const nowIso = new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE operations
-         SET state = 'failed_before_write',
-             result_json = ?,
-             write_status = ?,
-             updated_at = ?,
-             completed_at = ?
-         WHERE id = ?`,
-      )
-      .run(
+    await this.db.run(
+      `UPDATE operations
+       SET state = 'failed_before_write',
+           result_json = ?,
+           write_status = ?,
+           updated_at = ?,
+           completed_at = ?
+       WHERE id = ?`,
+      [
         JSON.stringify(result),
         result.write_status,
         nowIso,
         nowIso,
         operationId,
-      );
+      ],
+    );
   }
 
   async markUnknown(operationId: string, result: ToolResult): Promise<void> {
     const nowIso = new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE operations
-         SET state = 'unknown',
-             result_json = ?,
-             write_status = 'unknown',
-             updated_at = ?,
-             completed_at = ?
-         WHERE id = ?`,
-      )
-      .run(JSON.stringify(result), nowIso, nowIso, operationId);
+    await this.db.run(
+      `UPDATE operations
+       SET state = 'unknown',
+           result_json = ?,
+           write_status = 'unknown',
+           updated_at = ?,
+           completed_at = ?
+       WHERE id = ?`,
+      [JSON.stringify(result), nowIso, nowIso, operationId],
+    );
   }
 
   async recoverAbandoned(): Promise<number> {
     const nowIso = new Date().toISOString();
-    const abandoned = this.db
-      .prepare(
-        `SELECT * FROM operations
-         WHERE state IN ('claimed', 'dispatched')
-           AND lease_expires_at <= ?`,
-      )
-      .all(nowIso) as OperationRow[];
+    const abandoned = await this.db.all<OperationRow>(
+      `SELECT * FROM operations
+       WHERE state IN ('claimed', 'dispatched')
+         AND lease_expires_at <= ?`,
+      [nowIso],
+    );
 
     let recovered = 0;
     for (const row of abandoned) {
@@ -373,23 +362,17 @@ export class SqliteOperationStore implements OperationStore {
     const cutoff = new Date(
       now.getTime() - this.retentionDays * 24 * 60 * 60 * 1000,
     ).toISOString();
-    const result = this.db
-      .prepare(
-        `DELETE FROM operations
-         WHERE completed_at IS NOT NULL
-           AND completed_at < ?
-           AND state IN ('completed', 'unknown', 'failed_before_write')`,
-      )
-      .run(cutoff);
-    return Number(result.changes ?? 0);
+    const result = await this.db.run(
+      `DELETE FROM operations
+       WHERE completed_at IS NOT NULL
+         AND completed_at < ?
+         AND state IN ('completed', 'unknown', 'failed_before_write')`,
+      [cutoff],
+    );
+    return result.changes;
   }
 
   close(): void {
     this.db.close();
-  }
-
-  /** Exposed for account storage helpers that share the same database. */
-  getDatabase(): DatabaseSync {
-    return this.db;
   }
 }

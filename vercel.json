@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "functions": {
+    "app/mcp/route.ts": {
+      "maxDuration": 60
+    },
+    "app/oauth/google/start/route.ts": {
+      "maxDuration": 30
+    },
+    "app/oauth/google/callback/route.ts": {
+      "maxDuration": 30
+    }
+  }
+}

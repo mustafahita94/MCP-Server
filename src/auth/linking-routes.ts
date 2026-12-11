@@ -6,21 +6,13 @@ import {
 } from "./google-oauth.js";
 import type { Principal } from "./principal.js";
 
-type PendingLink = {
-  principal: Principal;
-  codeVerifier: string;
-  createdAt: number;
-};
-
-const pendingLinks = new Map<string, PendingLink>();
-
 export function createGoogleLinkStartHandler(container: AppContainer) {
   return async (principal: Principal): Promise<Response> => {
     const pending = createPendingGoogleLink({ config: container.config });
-    pendingLinks.set(pending.state, {
+    await container.credentials.saveOAuthPending({
+      state: pending.state,
       principal,
       codeVerifier: pending.codeVerifier,
-      createdAt: Date.now(),
     });
     return Response.redirect(pending.authUrl, 302);
   };
@@ -43,9 +35,12 @@ export function createGoogleLinkCallbackHandler(container: AppContainer) {
       return new Response("Missing state or code", { status: 400 });
     }
 
-    const pending = pendingLinks.get(state);
-    pendingLinks.delete(state);
-    if (!pending || Date.now() - pending.createdAt > 10 * 60 * 1000) {
+    const pending = await container.credentials.takeOAuthPending(state);
+    if (
+      !pending ||
+      Number.isNaN(pending.createdAt) ||
+      Date.now() - pending.createdAt > 10 * 60 * 1000
+    ) {
       return new Response("Invalid or expired OAuth state", { status: 400 });
     }
 
@@ -59,7 +54,7 @@ export function createGoogleLinkCallbackHandler(container: AppContainer) {
         throw new Error("Missing id_token from Google");
       }
       const identity = identityFromIdToken(tokens.idToken);
-      container.credentials.saveLinkedAccount({
+      await container.credentials.saveLinkedAccount({
         principal: pending.principal,
         googleSub: identity.sub,
         email: identity.email,
