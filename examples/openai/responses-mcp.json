@@ -4,7 +4,10 @@
     {
       "type": "mcp",
       "server_label": "workspace-actions",
-      "server_url": "https://mcp.example.com/mcp",
+      "server_url": "https://your-app.vercel.app/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_MCP_API_KEY"
+      },
       "require_approval": "always",
       "allowed_tools": ["send_email", "update_google_doc"]
     }

@@ -14,6 +14,12 @@ const envSchema = z.object({
     .default("http://127.0.0.1:8765/oauth/google/callback"),
   GOOGLE_OAUTH_CLIENT_TYPE: z.enum(["desktop", "web"]).default("desktop"),
   TOKEN_ENCRYPTION_KEY: z.string().optional(),
+  // Empty string in .env (MCP_API_KEY=) is treated as unset.
+  MCP_API_KEY: z.preprocess(
+    (value) =>
+      typeof value === "string" && value.trim() === "" ? undefined : value,
+    z.string().min(16).optional(),
+  ),
   MCP_PUBLIC_URL: z.string().url().optional(),
   MCP_AUTH_ISSUER: z.string().url().optional(),
   MCP_AUTH_AUDIENCE: z.string().optional(),
@@ -43,12 +49,15 @@ export type AppConfig = {
     clientType: "desktop" | "web";
   };
   tokenEncryptionKey: Buffer | undefined;
+  mcpApiKey: string | undefined;
   mcpPublicUrl: string | undefined;
   auth: {
     issuer: string | undefined;
     audience: string | undefined;
     jwksUri: string | undefined;
   };
+  /** True when /mcp and Google link routes require Bearer auth. */
+  authRequired: boolean;
   http: {
     host: string;
     port: number;
@@ -107,6 +116,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     mkdirSync(dataDir, { recursive: true });
   }
 
+  const jwtConfigured = Boolean(
+    parsed.data.MCP_AUTH_ISSUER && parsed.data.MCP_AUTH_JWKS_URI,
+  );
+  const apiKeyConfigured = Boolean(parsed.data.MCP_API_KEY);
+
   const isHosted = Boolean(
     onVercel ||
       parsed.data.MCP_PUBLIC_URL ||
@@ -118,14 +132,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (!parsed.data.MCP_PUBLIC_URL) {
       throw new Error("MCP_PUBLIC_URL is required in hosted mode");
     }
-    if (!parsed.data.MCP_AUTH_ISSUER) {
-      throw new Error("MCP_AUTH_ISSUER is required in hosted mode");
-    }
-    if (!parsed.data.MCP_AUTH_JWKS_URI) {
-      throw new Error("MCP_AUTH_JWKS_URI is required in hosted mode");
-    }
     if (!parsed.data.TOKEN_ENCRYPTION_KEY) {
       throw new Error("TOKEN_ENCRYPTION_KEY is required in hosted mode");
+    }
+    // Private agents: MCP_API_KEY. Multi-user: OIDC JWT. At least one required.
+    if (!apiKeyConfigured && !jwtConfigured) {
+      throw new Error(
+        "Hosted mode requires MCP_API_KEY (recommended for private agents) or MCP_AUTH_ISSUER + MCP_AUTH_JWKS_URI",
+      );
+    }
+    if (parsed.data.MCP_AUTH_ISSUER && !parsed.data.MCP_AUTH_JWKS_URI) {
+      throw new Error(
+        "MCP_AUTH_JWKS_URI is required when MCP_AUTH_ISSUER is set",
+      );
+    }
+    if (parsed.data.MCP_AUTH_JWKS_URI && !parsed.data.MCP_AUTH_ISSUER) {
+      throw new Error(
+        "MCP_AUTH_ISSUER is required when MCP_AUTH_JWKS_URI is set",
+      );
     }
   }
 
@@ -168,6 +192,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       clientType: parsed.data.GOOGLE_OAUTH_CLIENT_TYPE,
     },
     tokenEncryptionKey: parseEncryptionKey(parsed.data.TOKEN_ENCRYPTION_KEY),
+    mcpApiKey: parsed.data.MCP_API_KEY,
     mcpPublicUrl: parsed.data.MCP_PUBLIC_URL,
     auth: {
       issuer: parsed.data.MCP_AUTH_ISSUER,
@@ -188,6 +213,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     tursoDatabaseUrl: parsed.data.TURSO_DATABASE_URL,
     tursoAuthToken: parsed.data.TURSO_AUTH_TOKEN,
     isHosted,
+    authRequired: isHosted || apiKeyConfigured,
   };
 }
 

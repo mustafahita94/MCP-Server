@@ -35,6 +35,19 @@ export function createHostedPrincipal(options: {
   };
 }
 
+/** Single-owner principal for private MCP_API_KEY auth (personal agents). */
+export function createApiKeyPrincipal(options?: {
+  subject?: string;
+  scopes?: string[];
+}): Principal {
+  const subject = options?.subject ?? "owner";
+  return {
+    userId: `apikey:${subject}`,
+    mode: "hosted",
+    scopes: options?.scopes ?? [SCOPE_EMAIL_SEND, SCOPE_DOCS_UPDATE],
+  };
+}
+
 export function principalHasScope(
   principal: Principal,
   scope: string,

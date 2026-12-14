@@ -1,9 +1,18 @@
-# Claude Code — remote HTTP
+# Claude Code — remote HTTP (private API key)
+
+Generate a key once:
 
 ```bash
-claude mcp add --transport http workspace-actions https://mcp.example.com/mcp
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 ```
 
-Complete the hosted MCP authorization flow required by your Claude Code version, then link Google through `GET /oauth/google/start` with a valid MCP access token.
+Set the same value as `MCP_API_KEY` on Vercel, then register the server with that Bearer token (exact Claude Code flag may vary by version):
 
-Do not put Google OAuth tokens in the Claude MCP configuration. The MCP bearer token and Google refresh token are separate.
+```bash
+claude mcp add --transport http workspace-actions https://your-app.vercel.app/mcp \
+  --header "Authorization: Bearer YOUR_MCP_API_KEY"
+```
+
+Link Google once via `GET /oauth/google/start` with the same `Authorization: Bearer …` header.
+
+Do not put Google OAuth tokens in the Claude MCP configuration. The MCP API key and Google refresh token are separate.

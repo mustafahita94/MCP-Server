@@ -56,7 +56,7 @@ export function createHttpApp(container: AppContainer) {
     }
 
     if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
-      if (config.isHosted) {
+      if (config.authRequired) {
         try {
           const authInfo = await verifyBearerToken(
             config,
@@ -90,24 +90,38 @@ export function createHttpApp(container: AppContainer) {
 
     if (request.method === "GET" && url.pathname === "/oauth/google/start") {
       let principal = createLocalPrincipal();
-      if (config.isHosted) {
-        const authInfo = await verifyBearerToken(
-          config,
-          request.headers.get("authorization"),
-        );
-        principal = authInfo.principal;
+      if (config.authRequired) {
+        try {
+          const authInfo = await verifyBearerToken(
+            config,
+            request.headers.get("authorization"),
+          );
+          principal = authInfo.principal;
+        } catch (error) {
+          if ((error as { status?: number }).status === 401) {
+            return unauthorizedResponse(config);
+          }
+          throw error;
+        }
       }
       return linkStart(principal);
     }
 
     if (request.method === "POST" && url.pathname === "/account/google/revoke") {
       let principal = createLocalPrincipal();
-      if (config.isHosted) {
-        const authInfo = await verifyBearerToken(
-          config,
-          request.headers.get("authorization"),
-        );
-        principal = authInfo.principal;
+      if (config.authRequired) {
+        try {
+          const authInfo = await verifyBearerToken(
+            config,
+            request.headers.get("authorization"),
+          );
+          principal = authInfo.principal;
+        } catch (error) {
+          if ((error as { status?: number }).status === 401) {
+            return unauthorizedResponse(config);
+          }
+          throw error;
+        }
       }
       return revoke(principal);
     }

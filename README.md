@@ -35,8 +35,9 @@ See [`deployment-plan.md`](deployment-plan.md). Hosted mode needs:
 
 - Vercel project (Next.js app in this repo)
 - Turso database (`TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN`) — required on Vercel
-- JWT issuer (`MCP_AUTH_*`) and Google **Web** OAuth client
+- `MCP_API_KEY` (private Bearer secret for your agents) and Google **Web** OAuth client
 - `TOKEN_ENCRYPTION_KEY`
+- Optional: OIDC JWT (`MCP_AUTH_*`) instead of / in addition to the API key
 
 Add to your MCP host using an absolute path, for example Cursor:
 
@@ -75,7 +76,7 @@ See `.env.example`. Important variables:
 
 - `DATA_DIR` — SQLite DB and encrypted credential files
 - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI`
-- Hosted mode: `MCP_PUBLIC_URL`, `MCP_AUTH_ISSUER`, `MCP_AUTH_JWKS_URI`, `TOKEN_ENCRYPTION_KEY`
+- Hosted mode: `MCP_PUBLIC_URL`, `MCP_API_KEY`, `TOKEN_ENCRYPTION_KEY` (optional `MCP_AUTH_*` JWT)
 - Optional `POLICY_PATH` for recipient/document allowlists
 
 Deduplication window: completed write records are retained for at least `OPERATION_RETENTION_DAYS` (minimum 30).
