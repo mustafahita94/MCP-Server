@@ -5,6 +5,7 @@ coverage/
 .env
 .env.local
 credentials.json
+client_secret*.json
 *.log
 .DS_Store
 data/
